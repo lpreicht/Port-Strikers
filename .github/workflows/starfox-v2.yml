@@ -1,0 +1,187 @@
+name: Star Fox Adventures R36S V2 - compile check
+
+on:
+  push:
+    branches:
+      - starfox-r36s-v2
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: starfox-r36s-v2
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    container:
+      image: quay.io/pypa/manylinux_2_28_aarch64:latest
+
+    steps:
+      - name: Checkout R36S patch
+        uses: actions/checkout@v4
+
+      - name: Prepare glibc 2.28 ARM64 build environment
+        shell: bash
+        run: |
+          set -euxo pipefail
+          dnf -y install \
+            git curl tar gzip unzip zip patch which file clang lld patchelf ccache \
+            pkgconf-pkg-config \
+            zlib-devel libjpeg-turbo-devel openssl-devel mesa-libGLES-devel \
+            libX11-devel libXext-devel libXrandr-devel libXcursor-devel \
+            libXfixes-devel libXi-devel libXinerama-devel libXScrnSaver-devel libXtst-devel \
+            libxkbcommon-devel \
+            wayland-devel wayland-protocols-devel \
+            alsa-lib-devel pulseaudio-libs-devel \
+            systemd-devel dbus-devel \
+            libdrm-devel mesa-libgbm-devel mesa-libGL-devel mesa-libEGL-devel \
+            vulkan-loader-devel
+          export PATH="/opt/python/cp311-cp311/bin:$PATH"
+          python -m pip install --no-cache-dir "cmake==3.31.6" ninja
+          curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          export PATH="$HOME/.cargo/bin:/opt/python/cp311-cp311/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "/opt/python/cp311-cp311/bin" >> "$GITHUB_PATH"
+          echo "=== TOOLCHAIN ==="
+          uname -a
+          ldd --version
+          gcc --version
+          g++ --version
+          clang --version
+          clang++ --version
+          cmake --version
+          ninja --version
+          python --version
+          rustc --version
+          cargo --version
+
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: starfox-r36s-v2-gles-ccache-${{ github.sha }}
+          restore-keys: |
+            starfox-r36s-v2-gles-ccache-
+
+      - name: Restore PortMaster SDL3-to-SDL2 shim
+        id: sdl3-shim-cache
+        uses: actions/cache@v4
+        with:
+          path: sdl3-shim-install
+          key: starfox-r36s-sdl3shim-6057d79b-v2-native-alsa
+
+      - name: Build PortMaster SDL3-to-SDL2 shim
+        if: steps.sdl3-shim-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH="/opt/python/cp311-cp311/bin:$PATH"
+          git clone --branch sdl2-backend https://github.com/bmdhacks/SDL.git sdl3-shim-src
+          git -C sdl3-shim-src checkout 6057d79baf8321bf190479a699655f06cc2a962f
+          cmake -S sdl3-shim-src -B sdl3-shim-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/sdl3-shim-install" \
+            -DSDL_SHARED=ON -DSDL_STATIC=OFF \
+            -DSDL_SDL2_BACKEND=ON -DSDL_UNIX_CONSOLE_BUILD=ON \
+            -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF \
+            -DSDL_OFFSCREEN=OFF -DSDL_DUMMYVIDEO=OFF \
+            -DSDL_PIPEWIRE=OFF -DSDL_PULSEAUDIO=OFF \
+            -DSDL_ALSA=ON -DSDL_ALSA_SHARED=ON -DSDL_DEPS_SHARED=ON \
+            -DSDL_SNDIO=OFF -DSDL_OSS=OFF -DSDL_JACK=OFF \
+            -DSDL_DUMMYAUDIO=OFF -DSDL_DISKAUDIO=OFF \
+            -DSDL_VULKAN=OFF -DSDL_OPENGL=OFF -DSDL_OPENGLES=ON \
+            -DSDL_GPU=OFF -DSDL_RENDER_GPU=OFF -DSDL_HIDAPI=OFF \
+            -DSDL_TESTS=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL_DOCS=OFF
+          cmake --build sdl3-shim-build --parallel 4
+          cmake --install sdl3-shim-build
+          test -f sdl3-shim-install/lib64/libSDL3.so.0
+          file sdl3-shim-install/lib64/libSDL3.so.0
+
+      - name: Build modern libcurl for Foxhollow's websocket API
+        shell: bash
+        run: |
+          set -euxo pipefail
+          curl --fail --location --retry 3 https://curl.se/download/curl-8.17.0.tar.gz -o curl.tar.gz
+          tar -xzf curl.tar.gz
+          cmake -S curl-8.17.0 -B curl-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/curl-install" \
+            -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
+            -DBUILD_SHARED_LIBS=ON -DBUILD_STATIC_LIBS=OFF \
+            -DCURL_USE_OPENSSL=ON -DCURL_USE_LIBPSL=OFF \
+            -DUSE_NGHTTP2=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF
+          cmake --build curl-build --parallel 4
+          cmake --install curl-build
+
+      - name: Pin Foxhollow and replace Aurora with RK3326 native GLES
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git clone https://github.com/JackPriceBurns/foxhollow.git foxhollow-src
+          cd foxhollow-src
+          git checkout --detach 0f054e6c1f2d63af06897677ebdc9f1936b61c75
+          git submodule update --init --recursive -- extern/borealis
+          rm -rf extern/aurora
+          git clone https://github.com/jimmygzzmtz/aurora-r36s.git extern/aurora
+          git -C extern/aurora checkout --detach 5e7de445ac37640a2a91dc47c0c3ed3de5e8b002
+          git -C extern/aurora submodule update --init --recursive
+          # Only select the native GLES backend. No legacy Dawn or reflection patches.
+          grep -F '.desiredBackend = fhConfigBackend(),' src/main.c
+          sed -i 's/\.desiredBackend = fhConfigBackend(),/.desiredBackend = BACKEND_OPENGLES,/' src/main.c
+          git rev-parse HEAD
+          git -C extern/aurora rev-parse HEAD
+          # Keep the existing tested ArkOS SDL shim, using the new fork's explicit provider.
+          mkdir -p "$GITHUB_WORKSPACE/sdl3-shim"
+          ln -s "$GITHUB_WORKSPACE/sdl3-shim-install/lib64/libSDL3.so.0" "$GITHUB_WORKSPACE/sdl3-shim/libSDL3.so"
+          ln -s "$GITHUB_WORKSPACE/sdl3-shim-install/include" "$GITHUB_WORKSPACE/sdl3-shim/include"
+          test -f "$GITHUB_WORKSPACE/sdl3-shim/include/SDL3/SDL.h"
+
+      - name: Configure native ARM64 GLES build
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p diagnostics
+          export CCACHE_DIR="$GITHUB_WORKSPACE/.ccache"
+          ccache -M 2G
+          cmake -S foxhollow-src -B build -G Ninja \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/curl-install;$GITHUB_WORKSPACE/sdl3-shim-install" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DFOXHOLLOW_VERSION=1.0.30 -DFOXHOLLOW_DEBUG_SHORTCUTS=OFF \
+            -DAURORA_ENABLE_EXAMPLES=OFF -DAURORA_ENABLE_TESTS=OFF \
+            -DAURORA_SDL3_SHIM_DIR="$GITHUB_WORKSPACE/sdl3-shim" \
+            -DAURORA_SDL3_PROVIDER=system -DAURORA_SDL3_LINKAGE=shared \
+            -DAURORA_NOD_PROVIDER=vendor -DAURORA_NOD_LINKAGE=static \
+            -DCURL_ROOT="$GITHUB_WORKSPACE/curl-install" \
+            2>&1 | tee diagnostics/configure.log
+
+      - name: Compile Foxhollow without legacy renderer patches
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export CCACHE_DIR="$GITHUB_WORKSPACE/.ccache"
+          cmake --build build --target foxhollow --parallel 4 2>&1 | tee diagnostics/build.log
+          ccache -s
+          file build/foxhollow | tee diagnostics/file.txt
+          readelf -h build/foxhollow | tee diagnostics/elf.txt
+          readelf -d build/foxhollow | tee diagnostics/dependencies.txt
+          readelf --version-info build/foxhollow | tee diagnostics/versions.txt
+          highest="$(strings build/foxhollow | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -1 || true)"
+          echo "Highest required GLIBC: $highest" | tee diagnostics/glibc.txt
+          test -n "$highest"
+          test "$(printf '%s\n' "$highest" GLIBC_2.30 | sort -V | tail -1)" = GLIBC_2.30
+
+      - name: Upload compile diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: starfox-v2-compile-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
