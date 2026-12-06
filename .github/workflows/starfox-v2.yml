@@ -131,6 +131,8 @@ jobs:
           git clone https://github.com/jimmygzzmtz/aurora-r36s.git extern/aurora
           git -C extern/aurora checkout --detach 5e7de445ac37640a2a91dc47c0c3ed3de5e8b002
           git -C extern/aurora submodule update --init --recursive
+          # Foxhollow requires an exact raw save-card image path (not just a directory).
+          python "$GITHUB_WORKSPACE/r36s/foxhollow_card_image_path_patch.py" "$PWD"
           # Only select the native GLES backend. No legacy Dawn or reflection patches.
           grep -F '.desiredBackend = fhConfigBackend(),' src/main.c
           sed -i 's/\.desiredBackend = fhConfigBackend(),/.desiredBackend = BACKEND_OPENGLES,/' src/main.c
