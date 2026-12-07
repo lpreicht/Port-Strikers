@@ -133,6 +133,8 @@ jobs:
           git -C extern/aurora submodule update --init --recursive
           # Foxhollow requires an exact raw save-card image path (not just a directory).
           python "$GITHUB_WORKSPACE/r36s/foxhollow_card_image_path_patch.py" "$PWD"
+          # Restore main-thread DVD completions required by Foxhollow.
+          python "$GITHUB_WORKSPACE/r36s/foxhollow_dvd_callback_pump_patch.py" "$PWD"
           # Only select the native GLES backend. No legacy Dawn or reflection patches.
           grep -F '.desiredBackend = fhConfigBackend(),' src/main.c
           sed -i 's/\.desiredBackend = fhConfigBackend(),/.desiredBackend = BACKEND_OPENGLES,/' src/main.c
@@ -169,7 +171,7 @@ jobs:
         run: |
           set -euxo pipefail
           export CCACHE_DIR="$GITHUB_WORKSPACE/.ccache"
-          cmake --build build --target foxhollow --parallel 4 2>&1 | tee diagnostics/build.log
+          cmake --build build --target foxhollow --parallel 4 -- -k 0 2>&1 | tee diagnostics/build.log
           ccache -s
           file build/foxhollow | tee diagnostics/file.txt
           readelf -h build/foxhollow | tee diagnostics/elf.txt
